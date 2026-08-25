@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useRef, memo } from 'react';
-import { Client, BriefingData, ContentItem, ApprovalStatus, ChatMessage, ReportItem } from '../types';
+import { Client, BriefingData, ApprovalStatus, ChatMessage, Fidelity, PortalModule, ALL_PORTAL_MODULES } from '../types';
 import { ClientCalendar } from './ClientCalendar';
 
 // Componente de Chat Unificado e Estilizado
@@ -110,9 +110,28 @@ interface ClientPortalProps {
 export const ClientPortal: React.FC<ClientPortalProps> = ({ 
   client, onUpdateContentStatus, onUpdateReportStatus, onSendMessage, onMarkAsRead, onBackToAgency, onAcceptTerms
 }) => {
-  const [activeSection, setActiveSection] = useState<'home' | 'approvals' | 'scripts' | 'calendar' | 'finance' | 'reports' | 'terms'>('home');
+  const [activeSection, setActiveSection] = useState<PortalModule>('home');
   const [chatMessages, setChatMessages] = useState<{ [key: string]: string }>({});
   const [openChats, setOpenChats] = useState<{ [key: string]: boolean }>({});
+
+  // Abas visíveis: respeita os módulos habilitados do cliente.
+  // "Início" é sempre exibido; "Trello" só quando há link configurado.
+  const isModuleOn = (id: PortalModule) =>
+    id === 'home' || (!client.enabledModules || client.enabledModules.includes(id));
+  const visibleTabs = ALL_PORTAL_MODULES.filter(tab => {
+    if (tab.id === 'trello') return !!client.trelloLink && isModuleOn('trello');
+    return isModuleOn(tab.id);
+  });
+
+  // Se a aba ativa deixar de existir (módulo desligado), volta para o início.
+  useEffect(() => {
+    if (!visibleTabs.some(t => t.id === activeSection)) {
+      setActiveSection('home');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client.enabledModules, client.trelloLink]);
+
+  const isExempt = client.fidelity === Fidelity.EXEMPT;
 
   const activeApprovalContents = (client.contentApprovalItems || []).filter(i => i.type === 'content' && (i.generalStatus === 'pending' || i.generalStatus === 'revision'));
   const activeApprovalScripts = (client.contentApprovalItems || []).filter(i => i.type === 'script' && (i.generalStatus === 'pending' || i.generalStatus === 'revision'));
@@ -157,16 +176,8 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
 
       <div className="max-w-6xl mx-auto px-6 pt-10 space-y-10">
         <div className="bg-white p-2 rounded-[28px] shadow-sm border border-slate-100 flex gap-2 overflow-x-auto no-scrollbar sticky top-14 z-[55]">
-           {[
-             {id: 'home', label: 'Início'},
-             {id: 'calendar', label: 'Agenda'},
-             {id: 'approvals', label: 'Posts'},
-             {id: 'scripts', label: 'Roteiros'},
-             {id: 'reports', label: 'Relatórios'},
-             {id: 'finance', label: 'Financeiro'},
-             {id: 'terms', label: 'Contrato'}
-           ].map(tab => (
-             <button key={tab.id} onClick={() => setActiveSection(tab.id as any)} className={`flex-1 py-4 px-6 rounded-[20px] font-black text-[11px] uppercase tracking-widest transition-all whitespace-nowrap ${activeSection === tab.id ? 'bg-rose-600 text-white shadow-xl' : 'text-slate-400 hover:bg-slate-50'}`}>
+           {visibleTabs.map(tab => (
+             <button key={tab.id} onClick={() => setActiveSection(tab.id)} className={`flex-1 py-4 px-6 rounded-[20px] font-black text-[11px] uppercase tracking-widest transition-all whitespace-nowrap ${activeSection === tab.id ? 'bg-rose-600 text-white shadow-xl' : 'text-slate-400 hover:bg-slate-50'}`}>
                 {tab.label}
              </button>
            ))}
@@ -238,6 +249,34 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
            <div className="animate-in slide-in-from-bottom-4 space-y-8 text-left">
               <h3 className="text-2xl font-black text-slate-800 tracking-tight">Agenda & Programação</h3>
               <ClientCalendar events={client.calendarEvents} contentItems={client.contentApprovalItems} onUpdateEvents={() => {}} readOnly={true} />
+           </div>
+        )}
+
+        {activeSection === 'trello' && (
+           <div className="animate-in slide-in-from-bottom-4 space-y-8 text-left">
+              <h3 className="text-2xl font-black text-slate-800 tracking-tight">Quadro de Tarefas (Trello)</h3>
+              {client.trelloLink ? (
+                 <div className="bg-white rounded-[48px] border border-slate-100 shadow-xl p-12 flex flex-col items-center text-center gap-8">
+                    <div className="w-20 h-20 bg-sky-50 text-sky-600 rounded-[28px] flex items-center justify-center shadow-inner">
+                       <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><rect x="7" y="7" width="3" height="9"/><rect x="14" y="7" width="3" height="5"/></svg>
+                    </div>
+                    <div className="space-y-2 max-w-md">
+                       <h4 className="text-2xl font-black text-slate-800 tracking-tight">Acompanhe o andamento em tempo real</h4>
+                       <p className="text-slate-500 font-medium text-sm leading-relaxed">Aqui você vê o quadro de produção do seu conteúdo, com as tarefas e etapas organizadas pela nossa equipe.</p>
+                    </div>
+                    <a
+                      href={client.trelloLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="bg-sky-600 text-white px-10 py-5 rounded-[24px] font-black text-[11px] uppercase tracking-[0.2em] shadow-xl hover:bg-sky-700 hover:-translate-y-0.5 transition-all active:scale-95 flex items-center gap-3"
+                    >
+                       Abrir Quadro no Trello
+                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                    </a>
+                 </div>
+              ) : (
+                 <div className="py-24 text-center bg-white border-4 border-dashed border-slate-50 rounded-[48px] text-slate-300 font-black uppercase text-[10px] tracking-widest">Quadro Trello ainda não configurado</div>
+              )}
            </div>
         )}
 
@@ -415,31 +454,69 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
 
         {activeSection === 'finance' && (
           <div className="space-y-8 animate-in slide-in-from-bottom-4 text-left">
-             <h3 className="text-2xl font-black text-slate-800 tracking-tight">Extrato Financeiro</h3>
-             {client.financialData.map(f => (
-                <div key={f.id} className="bg-white p-8 rounded-[40px] border border-slate-100 shadow-xl flex flex-col md:flex-row justify-between items-center gap-10">
-                   <div className="flex-1">
-                      <div className="flex items-center gap-3 mb-3">
-                         <span className={`px-4 py-1.5 rounded-xl text-[10px] font-black uppercase border ${f.status === 'pago' ? 'bg-emerald-50 text-emerald-600 border-emerald-100' : 'bg-amber-50 text-amber-600 border-amber-100'}`}>{f.status.replace('-', ' ')}</span>
-                         <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Vencimento: {new Date(f.dueDate).toLocaleDateString()}</span>
-                      </div>
-                      <h4 className="text-4xl font-black text-slate-800 tracking-tight">R$ {f.packageValue}</h4>
+             <h3 className="text-2xl font-black text-slate-800 tracking-tight">Financeiro</h3>
+
+             {isExempt ? (
+                <div className="bg-gradient-to-br from-emerald-600 to-emerald-500 rounded-[48px] p-12 text-white shadow-2xl relative overflow-hidden text-center flex flex-col items-center gap-5">
+                   <div className="w-20 h-20 bg-white/15 rounded-[28px] flex items-center justify-center backdrop-blur-sm border border-white/20">
+                      <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
                    </div>
-                   <div className="w-full md:w-[400px] bg-slate-50 p-6 rounded-[32px] border border-slate-100 relative">
-                      <p className="text-[9px] font-black text-slate-400 uppercase mb-2">{f.paymentMethod === 'pix' ? 'Chave Pix' : 'Código de Barras'}</p>
-                      <p className="text-xs font-bold text-slate-800 break-all leading-relaxed pr-8">{f.paymentDetails}</p>
-                      <button onClick={() => copyToClipboard(f.paymentDetails)} className="absolute right-4 top-1/2 -translate-y-1/2 p-3 bg-white text-rose-600 rounded-2xl shadow-md border border-slate-100">
-                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                      </button>
+                   <div className="space-y-2 max-w-md relative z-10">
+                      <h4 className="text-3xl font-black tracking-tight">Parceria Sem Custo</h4>
+                      <p className="text-emerald-50 font-medium text-sm leading-relaxed">Este contrato é <strong>isento</strong> — não há valores ou faturas a pagar. Vamos juntos impulsionar a sua marca! 💚</p>
                    </div>
+                   <div className="absolute right-[-40px] top-[-40px] w-56 h-56 bg-white/10 rounded-full blur-3xl"></div>
                 </div>
-             ))}
+             ) : client.financialData.length === 0 ? (
+                <div className="py-24 text-center bg-white border-4 border-dashed border-slate-50 rounded-[48px] text-slate-300 font-black uppercase text-[10px] tracking-widest">Nenhuma cobrança no momento</div>
+             ) : (
+                client.financialData.map(f => (
+                   <div key={f.id} className="bg-white p-8 rounded-[40px] border border-slate-100 shadow-xl flex flex-col md:flex-row justify-between items-center gap-10">
+                      <div className="flex-1">
+                         <div className="flex items-center gap-3 mb-3">
+                            {f.status === 'pago' && (
+                               <span className="px-4 py-1.5 rounded-xl text-[10px] font-black uppercase border bg-emerald-50 text-emerald-600 border-emerald-100 flex items-center gap-1.5">
+                                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="4"><polyline points="20 6 9 17 4 12"/></svg>
+                                  Pago
+                               </span>
+                            )}
+                            <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Vencimento: {new Date(f.dueDate).toLocaleDateString('pt-BR')}</span>
+                         </div>
+                         <h4 className="text-4xl font-black text-slate-800 tracking-tight">R$ {f.packageValue}</h4>
+                      </div>
+                      {f.status !== 'pago' && f.paymentDetails && (
+                         <div className="w-full md:w-[400px] bg-slate-50 p-6 rounded-[32px] border border-slate-100 relative">
+                            <p className="text-[9px] font-black text-slate-400 uppercase mb-2">Chave Pix para pagamento</p>
+                            <p className="text-xs font-bold text-slate-800 break-all leading-relaxed pr-8">{f.paymentDetails}</p>
+                            <button onClick={() => copyToClipboard(f.paymentDetails)} className="absolute right-4 top-1/2 -translate-y-1/2 p-3 bg-white text-rose-600 rounded-2xl shadow-md border border-slate-100" title="Copiar chave Pix">
+                               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                            </button>
+                         </div>
+                      )}
+                   </div>
+                ))
+             )}
           </div>
         )}
 
         {activeSection === 'terms' && (
           <div className="space-y-8 animate-in slide-in-from-bottom-4 text-left">
              <h3 className="text-2xl font-black text-slate-800 tracking-tight">Contrato e Fidelidade</h3>
+
+             {isExempt && (
+                <div className="bg-gradient-to-br from-rose-600 to-rose-500 rounded-[40px] p-8 md:p-10 text-white shadow-2xl flex flex-col md:flex-row items-center gap-6 relative overflow-hidden">
+                   <div className="w-16 h-16 bg-white/15 rounded-3xl flex items-center justify-center backdrop-blur-sm border border-white/20 flex-shrink-0">
+                      <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+                   </div>
+                   <div className="text-center md:text-left relative z-10">
+                      <p className="text-[10px] font-black text-rose-100 uppercase tracking-[0.3em] mb-1">Contrato Isento</p>
+                      <h4 className="text-2xl font-black tracking-tight leading-tight">Parceria sem custo 💚</h4>
+                      <p className="text-rose-50 font-medium text-sm mt-1">Uma parceria de confiança, sem mensalidades. Estamos juntos nessa jornada!</p>
+                   </div>
+                   <div className="absolute right-[-30px] top-[-30px] w-48 h-48 bg-white/10 rounded-full blur-3xl"></div>
+                </div>
+             )}
+
              <div className="bg-white p-12 rounded-[56px] border border-slate-100 shadow-2xl space-y-10">
                 <div className="bg-slate-50 p-10 rounded-[40px] border border-slate-100 text-slate-600 text-base leading-relaxed whitespace-pre-wrap h-[350px] overflow-y-auto no-scrollbar shadow-inner font-medium">
                    {client.contractText || "Aguardando cadastro oficial."}

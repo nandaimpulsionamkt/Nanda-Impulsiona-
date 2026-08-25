@@ -142,6 +142,28 @@ export interface BriefingData {
   successDefinition: string;
 }
 
+// Módulos (abas/funções) que podem ser ligados/desligados por cliente no portal.
+export type PortalModule =
+  | 'home'
+  | 'calendar'
+  | 'approvals'
+  | 'scripts'
+  | 'reports'
+  | 'finance'
+  | 'trello'
+  | 'terms';
+
+export const ALL_PORTAL_MODULES: { id: PortalModule; label: string }[] = [
+  { id: 'home', label: 'Início' },
+  { id: 'calendar', label: 'Agenda' },
+  { id: 'approvals', label: 'Posts' },
+  { id: 'scripts', label: 'Roteiros' },
+  { id: 'reports', label: 'Relatórios' },
+  { id: 'finance', label: 'Financeiro' },
+  { id: 'trello', label: 'Trello' },
+  { id: 'terms', label: 'Contrato' },
+];
+
 export interface Client {
   id: string;
   name: string;
@@ -169,6 +191,10 @@ export interface Client {
   briefing?: BriefingData;
   termsAccepted?: boolean;
   termsAcceptedAt?: string;
+  // Link do quadro Trello do cliente (aba dedicada no portal).
+  trelloLink?: string;
+  // Módulos habilitados no portal deste cliente. Ausente = todos habilitados.
+  enabledModules?: PortalModule[];
 }
 
 export type ViewType = 'dashboard' | 'client-list' | 'client-form' | 'client-management' | 'client-portal' | 'approved-contents' | 'financial-overview' | 'pending-approvals' | 'revision-requests';
