@@ -55,6 +55,15 @@ const STEPS = [
   { n: '04', t: 'Resultados', d: 'Acompanhamos métricas e ajustamos o rumo.' },
 ];
 
+// Clientes exibidos no site institucional. Para adicionar outro, basta
+// incluir mais um objeto aqui (instagram = handle sem o "@").
+const CLIENTS = [
+  { name: 'Marmitas da Dani', niche: 'Alimentação · Catanduva', instagram: 'marmitasdadani.catanduva' },
+];
+
+const initials = (name: string) =>
+  name.split(' ').filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase();
+
 export const LandingPage: React.FC<LandingPageProps> = ({ onEnter }) => {
   const [scrolled, setScrolled] = useState(false);
 
@@ -85,6 +94,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onEnter }) => {
           </div>
           <div className="hidden md:flex items-center gap-8 text-[11px] font-black uppercase tracking-widest text-slate-500">
             <button onClick={() => scrollTo('servicos')} className="hover:text-rose-600 transition-colors">Serviços</button>
+            <button onClick={() => scrollTo('clientes')} className="hover:text-rose-600 transition-colors">Clientes</button>
             <button onClick={() => scrollTo('processo')} className="hover:text-rose-600 transition-colors">Processo</button>
             <button onClick={() => scrollTo('contato')} className="hover:text-rose-600 transition-colors">Contato</button>
           </div>
@@ -147,6 +157,39 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onEnter }) => {
                 <h3 className="text-lg font-black text-slate-800 mb-2 tracking-tight">{s.title}</h3>
                 <p className="text-slate-500 text-sm font-medium leading-relaxed">{s.desc}</p>
               </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Clientes */}
+      <section id="clientes" className="py-24 px-6 bg-white">
+        <div className="max-w-6xl mx-auto">
+          <div className="text-center mb-16 space-y-3">
+            <p className="text-[11px] font-black text-rose-600 uppercase tracking-[0.3em]">Quem confia na gente</p>
+            <h2 className="text-3xl md:text-4xl font-black tracking-tighter">Marcas que impulsionamos</h2>
+          </div>
+          <div className={`grid gap-6 ${CLIENTS.length === 1 ? 'max-w-sm mx-auto' : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'}`}>
+            {CLIENTS.map(c => (
+              <a
+                key={c.instagram}
+                href={`https://instagram.com/${c.instagram}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="group bg-slate-50/60 border border-slate-100 rounded-[28px] p-8 flex items-center gap-5 hover:bg-white hover:shadow-xl hover:border-rose-100 transition-all"
+              >
+                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-rose-600 to-rose-500 text-white flex items-center justify-center font-black text-lg tracking-tight shadow-lg shadow-rose-200 flex-shrink-0 group-hover:scale-105 transition-transform">
+                  {initials(c.name)}
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-lg font-black text-slate-800 tracking-tight leading-tight truncate">{c.name}</h3>
+                  <p className="text-[11px] font-black text-slate-400 uppercase tracking-widest mb-1.5">{c.niche}</p>
+                  <span className="inline-flex items-center gap-1.5 text-[12px] font-bold text-rose-600">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="2" width="20" height="20" rx="5" ry="5"/><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"/><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"/></svg>
+                    @{c.instagram}
+                  </span>
+                </div>
+              </a>
             ))}
           </div>
         </div>
