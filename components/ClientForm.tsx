@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Client, Gender, Fidelity, WhatsAppContact } from '../types';
+import { Client, Gender, Fidelity, PortalModule, ALL_PORTAL_MODULES } from '../types';
 
 interface ClientFormProps {
   initialData?: Client;
@@ -80,6 +80,18 @@ export const ClientForm: React.FC<ClientFormProps> = ({ initialData, onSave, onC
       ...prev,
       whatsAppContacts: prev.whatsAppContacts?.filter(contact => contact.id !== id)
     }));
+  };
+
+  // Módulos do portal: ausência de lista = todos habilitados.
+  const isModuleEnabled = (id: PortalModule) =>
+    !formData.enabledModules || formData.enabledModules.includes(id);
+
+  const toggleModule = (id: PortalModule) => {
+    setFormData(prev => {
+      const current = prev.enabledModules ?? ALL_PORTAL_MODULES.map(m => m.id);
+      const next = current.includes(id) ? current.filter(m => m !== id) : [...current, id];
+      return { ...prev, enabledModules: next };
+    });
   };
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -383,6 +395,56 @@ export const ClientForm: React.FC<ClientFormProps> = ({ initialData, onSave, onC
                   placeholder="Escreva as cláusulas e detalhes do contrato aqui..."
                 />
               </div>
+            </div>
+          </section>
+
+          {/* Section: Integrações & Módulos do Portal */}
+          <section className="space-y-8">
+            <div className="flex items-center gap-3 border-b border-slate-50 pb-4">
+              <div className="w-8 h-8 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><rect x="7" y="7" width="3" height="9"/><rect x="14" y="7" width="3" height="5"/></svg>
+              </div>
+              <h3 className="font-black text-slate-800 uppercase tracking-[0.2em] text-xs">Integrações & Módulos</h3>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Link do Quadro Trello (opcional)</label>
+              <input
+                type="url"
+                value={formData.trelloLink || ''}
+                onChange={e => setFormData({ ...formData, trelloLink: e.target.value })}
+                className="w-full px-5 py-4 bg-slate-50 border-2 border-slate-50 rounded-2xl focus:bg-white focus:border-rose-500 outline-none font-bold text-slate-700 shadow-inner"
+                placeholder="https://trello.com/b/..."
+              />
+              <p className="text-[10px] font-medium text-slate-400 pl-2">Aparece como uma aba dedicada dentro do portal do cliente.</p>
+            </div>
+
+            <div className="space-y-4">
+              <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block">Módulos visíveis no portal deste cliente</label>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                {ALL_PORTAL_MODULES.map(mod => {
+                  const enabled = isModuleEnabled(mod.id);
+                  const locked = mod.id === 'home';
+                  return (
+                    <button
+                      key={mod.id}
+                      type="button"
+                      onClick={() => !locked && toggleModule(mod.id)}
+                      className={`flex items-center gap-2.5 px-4 py-3.5 rounded-2xl border-2 text-left transition-all ${
+                        enabled
+                          ? 'bg-rose-50 border-rose-200 text-rose-700'
+                          : 'bg-slate-50 border-slate-50 text-slate-400 hover:bg-slate-100'
+                      } ${locked ? 'opacity-70 cursor-not-allowed' : ''}`}
+                    >
+                      <span className={`w-5 h-5 rounded-md flex items-center justify-center border-2 flex-shrink-0 ${enabled ? 'bg-rose-600 border-rose-600 text-white' : 'bg-white border-slate-200'}`}>
+                        {enabled && <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>}
+                      </span>
+                      <span className="text-[11px] font-black uppercase tracking-wide">{mod.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] font-medium text-slate-400 pl-2">A aba “Trello” só aparece quando um link é informado acima. “Início” é sempre exibido.</p>
             </div>
           </section>
 

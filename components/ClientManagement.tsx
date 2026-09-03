@@ -24,6 +24,35 @@ type TabType = 'personal' | 'calendar' | 'approval' | 'reports' | 'finance';
 type SubViewType = 'list' | 'form';
 type EditorTab = 'tema' | 'midia' | 'legenda';
 
+// Redimensiona/compacta imagens no upload para caber no armazenamento
+// (base64 gigante era a causa das imagens não persistirem/aparecerem).
+const MAX_IMAGE_DIM = 1280;
+const compressImage = (dataUrl: string): Promise<string> =>
+  new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => {
+      let { width, height } = img;
+      if (width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM) {
+        const scale = MAX_IMAGE_DIM / Math.max(width, height);
+        width = Math.round(width * scale);
+        height = Math.round(height * scale);
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return resolve(dataUrl);
+      ctx.drawImage(img, 0, 0, width, height);
+      try {
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+
 export const ClientManagement: React.FC<ClientManagementProps> = ({ 
   client, onBack, onEdit, onUpdateEvents, onUpdateFinancial, onDeleteFinancial, 
   onUpdateContentItem, onDeleteContentItem, onUpdateReport, onDeleteReport,
@@ -35,6 +64,9 @@ export const ClientManagement: React.FC<ClientManagementProps> = ({
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [showFinanceForm, setShowFinanceForm] = useState(false);
   const [agencyChatMessage, setAgencyChatMessage] = useState('');
+  const [previewItem, setPreviewItem] = useState<ContentItem | null>(null);
+  const [contentView, setContentView] = useState<'board' | 'scheduled'>('board');
+  const [boardMonth, setBoardMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const chatEndRef = useRef<HTMLDivElement>(null);
   
   const [financeForm, setFinanceForm] = useState<FinancialData>({
@@ -167,13 +199,16 @@ export const ClientManagement: React.FC<ClientManagementProps> = ({
     if (files) {
       (Array.from(files) as File[]).forEach(file => {
         const reader = new FileReader();
-        reader.onloadend = () => {
+        reader.onloadend = async () => {
           if (type === 'media') {
+            const raw = reader.result as string;
+            const isImage = file.type.startsWith('image');
+            const data = isImage ? await compressImage(raw) : raw;
             const newMedia: MediaFile = {
               id: Math.random().toString(36).substr(2, 9),
-              data: reader.result as string,
+              data,
               name: file.name,
-              type: file.type
+              type: isImage ? 'image/jpeg' : file.type
             };
             setContentForm(prev => ({
               ...prev,
@@ -213,6 +248,53 @@ export const ClientManagement: React.FC<ClientManagementProps> = ({
     });
   };
 
+  const MONTH_NAMES = [
+    'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+    'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
+  ];
+
+  // Rótulo "Agosto 2026" a partir da chave YYYY-MM.
+  const monthLabel = (key: string) => {
+    const [y, m] = key.split('-');
+    return `${MONTH_NAMES[parseInt(m, 10) - 1]} ${y}`;
+  };
+
+  // Avança/retrocede uma chave YYYY-MM em N meses.
+  const shiftMonth = (key: string, delta: number) => {
+    const [y, m] = key.split('-').map(Number);
+    const d = new Date(y, m - 1 + delta, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  };
+
+  const formatShortDate = (iso?: string) => {
+    if (!iso) return '';
+    const [y, m, d] = iso.split('-');
+    return `${d}/${m}/${y}`;
+  };
+
+  const copyCaption = (text?: string) => {
+    navigator.clipboard.writeText(text || '');
+    alert('Legenda copiada!');
+  };
+
+  // Baixa a mídia (data URL) forçando o download no navegador.
+  const downloadMedia = (file: MediaFile) => {
+    const a = document.createElement('a');
+    a.href = file.data;
+    a.download = file.name || 'midia';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  // Altera o status a partir do modal de aprovação, refletindo na hora.
+  const setPreviewStatus = (status: ApprovalStatus) => {
+    if (!previewItem) return;
+    const updated = { ...previewItem, generalStatus: status };
+    onUpdateContentItem(updated);
+    setPreviewItem(updated);
+  };
+
   const getStatusBadge = (status: ApprovalStatus) => {
     const styles: Record<ApprovalStatus, string> = {
       approved: 'bg-emerald-50 text-emerald-600 border-emerald-100',
@@ -233,6 +315,26 @@ export const ClientManagement: React.FC<ClientManagementProps> = ({
       </span>
     );
   };
+
+  // Conteúdo Programado: itens com data de postagem, agrupados por mês
+  // (isolamento por mês) e ordenados por data + horário.
+  const scheduledItems = (client.contentApprovalItems || [])
+    .filter(i => !!i.postingDate)
+    .sort((a, b) =>
+      (a.postingDate! + (a.postingTime || '')).localeCompare(b.postingDate! + (b.postingTime || ''))
+    );
+  const scheduledByMonth = scheduledItems.reduce((acc, item) => {
+    const key = item.postingDate!.slice(0, 7);
+    (acc[key] = acc[key] || []).push(item);
+    return acc;
+  }, {} as Record<string, ContentItem[]>);
+  const scheduledMonths = Object.keys(scheduledByMonth).sort();
+
+  // Quadro isolado por mês: só posts do mês selecionado (posts sem data,
+  // como rascunhos em criação, aparecem sempre).
+  const boardItems = (client.contentApprovalItems || []).filter(
+    i => !i.postingDate || i.postingDate.slice(0, 7) === boardMonth
+  );
 
   return (
     <div className="max-w-full mx-auto space-y-6 animate-in fade-in">
@@ -457,25 +559,95 @@ export const ClientManagement: React.FC<ClientManagementProps> = ({
              </div>
            ) : (
              <>
-               <div className="flex items-center justify-between">
-                  <h3 className="text-xl font-black text-slate-800 tracking-tight">Fluxo de Conteúdos</h3>
+               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div className="flex items-center gap-4">
+                     <h3 className="text-xl font-black text-slate-800 tracking-tight">Fluxo de Conteúdos</h3>
+                     <div className="flex gap-1 bg-white p-1 rounded-xl border border-slate-100 shadow-sm">
+                        <button onClick={() => setContentView('board')} className={`px-4 py-2 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all ${contentView === 'board' ? 'bg-slate-900 text-white shadow-md' : 'text-slate-400 hover:bg-slate-50'}`}>Quadro</button>
+                        <button onClick={() => setContentView('scheduled')} className={`px-4 py-2 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all flex items-center gap-2 ${contentView === 'scheduled' ? 'bg-rose-600 text-white shadow-md' : 'text-slate-400 hover:bg-slate-50'}`}>
+                           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+                           Conteúdo Programado
+                        </button>
+                     </div>
+                  </div>
                   <div className="flex gap-2">
                      <button onClick={() => handleStartNewContent('script')} className="bg-white text-rose-600 border border-rose-100 px-6 py-3 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-rose-50 transition-all">Novo Roteiro</button>
                      <button onClick={() => handleStartNewContent('content')} className="bg-rose-600 text-white px-6 py-3 rounded-xl font-black text-[10px] uppercase tracking-widest shadow-lg hover:bg-rose-700 transition-all">Novo Post</button>
                   </div>
                </div>
-               <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                  {(client.contentApprovalItems || []).map(item => (
-                    <div key={item.id} onClick={() => handleStartEditContent(item)} className="bg-white p-6 rounded-[32px] border border-slate-100 shadow-sm hover:shadow-xl transition-all cursor-pointer relative group text-left">
-                       {item.hasUnreadAgency && <div className="absolute top-4 right-4 w-3 h-3 bg-rose-600 rounded-full animate-ping"></div>}
-                       <div className="flex justify-between items-start mb-4">
-                          {getStatusBadge(item.generalStatus)}
-                          <span className="text-[9px] font-black text-slate-300 uppercase">{item.type}</span>
-                       </div>
-                       <h4 className="font-black text-slate-800 text-sm line-clamp-2 min-h-[40px]">{item.theme.text || "Sem título"}</h4>
+
+               {contentView === 'board' ? (
+                 <div className="space-y-5">
+                    <div className="flex items-center justify-center gap-3">
+                       <button onClick={() => setBoardMonth(m => shiftMonth(m, -1))} className="p-2.5 bg-white text-slate-400 hover:text-rose-600 rounded-xl border border-slate-100 shadow-sm transition-colors">
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="M15 19l-7-7 7-7"/></svg>
+                       </button>
+                       <span className="min-w-[160px] text-center text-sm font-black text-slate-700 uppercase tracking-widest">{monthLabel(boardMonth)}</span>
+                       <button onClick={() => setBoardMonth(m => shiftMonth(m, 1))} className="p-2.5 bg-white text-slate-400 hover:text-rose-600 rounded-xl border border-slate-100 shadow-sm transition-colors">
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="M9 5l7 7-7 7"/></svg>
+                       </button>
                     </div>
-                  ))}
-               </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                    {boardItems.length === 0 ? (
+                       <div className="col-span-full py-20 text-center bg-white border-4 border-dashed border-slate-50 rounded-[48px] text-slate-300 font-black uppercase tracking-widest text-[10px]">Nenhum conteúdo em {monthLabel(boardMonth)}</div>
+                    ) : boardItems.map(item => {
+                       const thumb = (item.media.files || []).find(f => !f.type.includes('video'));
+                       return (
+                         <div key={item.id} onClick={() => { setPreviewItem(item); if (item.hasUnreadAgency) onMarkAsRead(item.id, 'content'); }} className="bg-white p-6 rounded-[32px] border border-slate-100 shadow-sm hover:shadow-xl transition-all cursor-pointer relative group text-left">
+                            {item.hasUnreadAgency && <div className="absolute top-4 right-4 w-3 h-3 bg-rose-600 rounded-full animate-ping"></div>}
+                            <div className="flex justify-between items-start mb-4">
+                               {getStatusBadge(item.generalStatus)}
+                               <span className="text-[9px] font-black text-slate-300 uppercase">{item.type}</span>
+                            </div>
+                            <div className="flex gap-4">
+                               {thumb ? (
+                                  <img src={thumb.data} className="w-14 h-14 rounded-2xl object-cover border border-slate-100 flex-shrink-0" />
+                               ) : (
+                                  <div className="w-14 h-14 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-center text-slate-200 flex-shrink-0"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></div>
+                               )}
+                               <div className="min-w-0 flex-1">
+                                  <h4 className="font-black text-slate-800 text-sm line-clamp-2">{item.theme.text || "Sem título"}</h4>
+                                  {item.postingDate && <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mt-1">{formatShortDate(item.postingDate)}{item.postingTime ? ` · ${item.postingTime}` : ''}</p>}
+                               </div>
+                            </div>
+                         </div>
+                       );
+                    })}
+                    </div>
+                 </div>
+               ) : (
+                 <div className="space-y-8">
+                    {scheduledMonths.length === 0 ? (
+                       <div className="py-20 text-center bg-white border-4 border-dashed border-slate-50 rounded-[48px] text-slate-300 font-black uppercase tracking-widest text-[10px]">Nenhum conteúdo com data de postagem definida</div>
+                    ) : scheduledMonths.map(mKey => (
+                       <div key={mKey} className="space-y-4">
+                          <div className="flex items-center gap-3">
+                             <h4 className="text-sm font-black text-rose-600 uppercase tracking-[0.2em]">{monthLabel(mKey)}</h4>
+                             <div className="flex-1 h-px bg-slate-100"></div>
+                             <span className="text-[9px] font-black text-slate-300 uppercase tracking-widest">{scheduledByMonth[mKey].length} post(s)</span>
+                          </div>
+                          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                             {scheduledByMonth[mKey].map(item => {
+                                const day = item.postingDate!.slice(8, 10);
+                                return (
+                                  <div key={item.id} onClick={() => { setPreviewItem(item); if (item.hasUnreadAgency) onMarkAsRead(item.id, 'content'); }} className="bg-white p-5 rounded-[28px] border border-slate-100 shadow-sm hover:shadow-xl transition-all cursor-pointer relative flex items-center gap-4 text-left">
+                                     {item.hasUnreadAgency && <div className="absolute top-3 right-3 w-2.5 h-2.5 bg-rose-600 rounded-full animate-ping"></div>}
+                                     <div className="w-14 h-14 rounded-2xl bg-rose-50 text-rose-600 flex flex-col items-center justify-center flex-shrink-0 border border-rose-100">
+                                        <span className="text-lg font-black leading-none">{day}</span>
+                                        {item.postingTime && <span className="text-[8px] font-black uppercase mt-0.5">{item.postingTime}</span>}
+                                     </div>
+                                     <div className="min-w-0 flex-1">
+                                        <h5 className="font-black text-slate-800 text-sm line-clamp-2 mb-1.5">{item.theme.text || "Sem título"}</h5>
+                                        {getStatusBadge(item.generalStatus)}
+                                     </div>
+                                  </div>
+                                );
+                             })}
+                          </div>
+                       </div>
+                    ))}
+                 </div>
+               )}
              </>
            )}
         </div>
@@ -683,6 +855,103 @@ export const ClientManagement: React.FC<ClientManagementProps> = ({
                </table>
             </div>
          </div>
+      )}
+
+      {/* MODAL DE APROVAÇÃO / PREVIEW */}
+      {previewItem && (
+        <div className="fixed inset-0 z-[100] bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-3 md:p-6 animate-in fade-in" onClick={() => setPreviewItem(null)}>
+          <div className="bg-white w-full max-w-4xl max-h-[92vh] rounded-[32px] md:rounded-[40px] shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95" onClick={e => e.stopPropagation()}>
+            {/* Cabeçalho */}
+            <div className="bg-slate-50 px-5 md:px-8 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="text-[11px] md:text-xs font-black text-slate-400 uppercase tracking-widest whitespace-nowrap">Aprovação de {previewItem.type === 'script' ? 'Roteiro' : 'Conteúdo'}</span>
+                {getStatusBadge(previewItem.generalStatus)}
+              </div>
+              <button onClick={() => setPreviewItem(null)} className="w-9 h-9 bg-white text-slate-400 rounded-xl flex items-center justify-center border border-slate-100 hover:text-rose-600 transition-colors flex-shrink-0">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+              </button>
+            </div>
+
+            {/* Corpo */}
+            <div className="flex-1 overflow-y-auto no-scrollbar flex flex-col lg:flex-row">
+              {/* Mídia */}
+              <div className="lg:w-1/2 bg-slate-900 p-4 flex flex-col gap-4">
+                {(previewItem.media.files || []).length > 0 ? (
+                  (previewItem.media.files || []).map(file => (
+                    <div key={file.id} className="relative group rounded-3xl overflow-hidden bg-black">
+                      {file.type.includes('video') ? (
+                        <video src={file.data} className="w-full max-h-[60vh] object-contain" controls />
+                      ) : (
+                        <img src={file.data} className="w-full max-h-[60vh] object-contain" />
+                      )}
+                      <button
+                        onClick={() => downloadMedia(file)}
+                        className="absolute top-3 right-3 bg-white/90 backdrop-blur text-slate-800 px-4 py-2.5 rounded-2xl font-black text-[9px] uppercase tracking-widest shadow-lg flex items-center gap-2 hover:bg-white transition-all"
+                      >
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                        {file.type.includes('video') ? 'Baixar vídeo' : 'Baixar imagem'}
+                      </button>
+                    </div>
+                  ))
+                ) : (
+                  <div className="flex-1 min-h-[240px] flex flex-col items-center justify-center text-slate-600 gap-3">
+                    <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                    <span className="text-[10px] font-black uppercase tracking-widest">Sem mídia anexada</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Detalhes */}
+              <div className="flex-1 p-6 md:p-8 space-y-6 text-left">
+                {previewItem.postingDate && (
+                  <div className="inline-flex items-center gap-2 px-4 py-2 bg-rose-50 text-rose-600 rounded-xl border border-rose-100">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+                    <span className="text-[10px] font-black uppercase tracking-widest">{formatShortDate(previewItem.postingDate)}{previewItem.postingTime ? ` · ${previewItem.postingTime}` : ''}</span>
+                  </div>
+                )}
+                <div>
+                  <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">Tema</p>
+                  <h3 className="text-2xl font-black text-slate-800 leading-tight">{previewItem.theme.text || 'Sem título'}</h3>
+                </div>
+                {previewItem.type === 'script' && previewItem.script?.text && (
+                  <div>
+                    <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">Roteiro</p>
+                    <div className="bg-slate-50 p-5 rounded-[24px] border border-slate-100 text-sm text-slate-600 font-medium leading-relaxed whitespace-pre-wrap max-h-52 overflow-y-auto no-scrollbar">{previewItem.script.text}</div>
+                  </div>
+                )}
+                <div>
+                  <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">Legenda</p>
+                  <div className="bg-slate-50 p-5 rounded-[24px] border border-slate-100 text-sm text-slate-600 font-medium leading-relaxed whitespace-pre-wrap max-h-52 overflow-y-auto no-scrollbar">{previewItem.caption.text || 'Sem legenda escrita.'}</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Rodapé com ações */}
+            <div className="border-t border-slate-100 p-4 md:p-5 bg-white flex flex-col lg:flex-row items-stretch lg:items-center gap-3 lg:justify-between">
+              <div className="flex gap-1 p-1 bg-slate-50 rounded-xl border border-slate-100 overflow-x-auto no-scrollbar">
+                {(['draft', 'pending', 'revision', 'approved'] as ApprovalStatus[]).map(s => (
+                  <button
+                    key={s}
+                    onClick={() => setPreviewStatus(s)}
+                    className={`px-3 py-2 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all whitespace-nowrap ${previewItem.generalStatus === s ? 'bg-rose-600 text-white shadow-md' : 'text-slate-400 hover:bg-white'}`}
+                  >
+                    {s === 'draft' ? 'Rascunho' : s === 'pending' ? 'Pendente' : s === 'revision' ? 'Ajustes' : 'Aprovado'}
+                  </button>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <button onClick={() => copyCaption(previewItem.caption.text)} className="flex-1 lg:flex-none bg-white text-slate-700 border border-slate-200 px-5 py-3 rounded-xl font-black text-[10px] uppercase tracking-widest hover:border-rose-200 hover:text-rose-600 transition-all flex items-center justify-center gap-2">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  Copiar legenda
+                </button>
+                <button onClick={() => { const it = previewItem; setPreviewItem(null); handleStartEditContent(it); }} className="flex-1 lg:flex-none bg-slate-900 text-white px-6 py-3 rounded-xl font-black text-[10px] uppercase tracking-widest shadow-lg hover:bg-rose-600 transition-all flex items-center justify-center gap-2">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                  Editar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

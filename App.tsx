@@ -1,5 +1,5 @@
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { Dashboard } from './components/Dashboard';
 import { ClientList } from './components/ClientList';
 import { ClientForm } from './components/ClientForm';
@@ -10,30 +10,89 @@ import { FinancialOverview } from './components/FinancialOverview';
 import { PendingApprovals } from './components/PendingApprovals';
 import { RevisionRequests } from './components/RevisionRequests';
 import { Login } from './components/Login';
-import { ViewType, Client, CalendarEvent, FinancialData, ContentItem, BriefingData, ReportItem, ApprovalStatus, ChatMessage } from './types';
+import { LandingPage } from './components/LandingPage';
+import { ViewType, Client, FinancialData, ApprovalStatus, ChatMessage } from './types';
+import { UserProfile, signOutUser } from './services/auth';
+import { loadClients, saveClients } from './services/storage';
 import { Layout } from './components/Layout';
 
+const SESSION_STORAGE_KEY = 'impulsiona.session';
+
+// Leitura defensiva do localStorage (modo privado / storage bloqueado).
+function readStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+const slugify = (name: string) => name.toLowerCase().trim().replace(/\s+/g, '-');
+
 const App: React.FC = () => {
-  const [isLoggedIn, setIsLoggedIn] = useState(false);
-  const [userProfile, setUserProfile] = useState<{ name: string; isFemale: boolean }>({ name: '', isFemale: false });
+  // Roteamento simples baseado no caminho da URL.
+  const [path, setPath] = useState<string>(() => window.location.pathname);
+  const navigate = useCallback((to: string) => {
+    if (to !== window.location.pathname) {
+      window.history.pushState({}, '', to);
+    }
+    setPath(to);
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => setPath(window.location.pathname);
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  // Sessão persistida (senha única / Firebase).
+  const initialSession = readStorage<{ loggedIn: boolean; profile: UserProfile } | null>(SESSION_STORAGE_KEY, null);
+  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(!!initialSession?.loggedIn);
+  const [userProfile, setUserProfile] = useState<UserProfile>(initialSession?.profile || { name: '', isFemale: false });
+
   const [currentView, setCurrentView] = useState<ViewType>('dashboard');
   const [clients, setClients] = useState<Client[]>([]);
+  const [hydrated, setHydrated] = useState(false);
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
 
-  // Lógica de Link Personalizado do Portal
+  // Carrega os clientes do IndexedDB (migra dados antigos do localStorage).
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const portalSlug = params.get('p');
-    
-    if (portalSlug && clients.length > 0) {
-      const client = clients.find(c => c.name.toLowerCase().replace(/\s+/g, '-') === portalSlug);
-      if (client) {
-        setSelectedClientId(client.id);
-        setCurrentView('client-portal');
-        setIsLoggedIn(true);
+    let active = true;
+    loadClients().then(cs => {
+      if (active) {
+        setClients(cs);
+        setHydrated(true);
       }
+    });
+    return () => { active = false; };
+  }, []);
+
+  // Persiste os clientes (após a hidratação, para não sobrescrever com vazio).
+  useEffect(() => {
+    if (!hydrated) return;
+    saveClients(clients);
+  }, [clients, hydrated]);
+
+  // Persistência da sessão.
+  useEffect(() => {
+    try {
+      if (isLoggedIn) {
+        localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ loggedIn: true, profile: userProfile }));
+      } else {
+        localStorage.removeItem(SESSION_STORAGE_KEY);
+      }
+    } catch {
+      /* ignore */
     }
-  }, [clients]);
+  }, [isLoggedIn, userProfile]);
+
+  // Link direto do portal (?p=slug) — acesso sem login.
+  const portalSlug = useMemo(() => new URLSearchParams(window.location.search).get('p'), [path]);
+  const portalClient = useMemo(
+    () => (portalSlug ? clients.find(c => slugify(c.name) === portalSlug) || null : null),
+    [portalSlug, clients]
+  );
 
   const approvedCount = useMemo(() => {
     return clients.reduce((acc, client) => {
@@ -57,20 +116,19 @@ const App: React.FC = () => {
     }, 0);
   }, [clients]);
 
-  const handleLogin = (email: string) => {
-    const localPart = email.split('@')[0];
-    const firstName = localPart.split(/[._-]/)[0];
-    const formattedName = firstName.charAt(0).toUpperCase() + firstName.slice(1).toLowerCase();
-    const isFemale = ['a', 'ia', 'essa'].some(ending => firstName.toLowerCase().endsWith(ending));
-    setUserProfile({ name: formattedName, isFemale });
+  const handleLogin = (profile: UserProfile) => {
+    setUserProfile(profile);
     setIsLoggedIn(true);
     setCurrentView('dashboard');
+    navigate('/app');
   };
 
   const handleLogout = () => {
+    signOutUser();
     setIsLoggedIn(false);
     setCurrentView('dashboard');
     setSelectedClientId(null);
+    navigate('/');
   };
 
   const handleSaveClient = (clientData: Client) => {
@@ -100,8 +158,8 @@ const App: React.FC = () => {
         if (type === 'content') {
           const items = (c.contentApprovalItems || []).map(i => {
             if (i.id === itemId) {
-              return { 
-                ...i, 
+              return {
+                ...i,
                 messages: [...(i.messages || []), message],
                 hasUnreadAgency: message.isAgency ? i.hasUnreadAgency : true,
                 hasUnreadClient: message.isAgency ? true : i.hasUnreadClient
@@ -113,8 +171,8 @@ const App: React.FC = () => {
         } else {
           const reports = (c.reports || []).map(r => {
             if (r.id === itemId) {
-              return { 
-                ...r, 
+              return {
+                ...r,
                 messages: [...(r.messages || []), message],
                 hasUnreadAgency: message.isAgency ? r.hasUnreadAgency : true,
                 hasUnreadClient: message.isAgency ? true : r.hasUnreadClient
@@ -151,7 +209,65 @@ const App: React.FC = () => {
 
   const selectedClient = clients.find(c => c.id === selectedClientId);
 
-  if (!isLoggedIn) return <Login onLogin={handleLogin} />;
+  // Splash enquanto os dados carregam do IndexedDB (assíncrono).
+  const splash = (
+    <div className="min-h-screen bg-[#FDFCFD] flex flex-col items-center justify-center gap-4">
+      <div className="w-12 h-12 rounded-2xl bg-rose-600 flex items-center justify-center shadow-lg shadow-rose-200 animate-pulse">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
+      </div>
+      <p className="text-[10px] font-black text-slate-400 uppercase tracking-[0.3em]">Carregando…</p>
+    </div>
+  );
+
+  // 1) Link direto do portal do cliente — não exige login.
+  if (portalSlug) {
+    if (!hydrated) return splash;
+    if (portalClient) {
+    return (
+      <ClientPortal
+        client={portalClient}
+        onUpdateBriefing={() => {}}
+        onUpdateContentStatus={(iid, s) => handleUpdateContentStatus(portalClient.id, iid, s)}
+        onUpdateReportStatus={(rid, s) => handleUpdateReportStatus(portalClient.id, rid, s)}
+        onSendMessage={(iid, m, type) => handleSendMessage(portalClient.id, iid, m, type)}
+        onMarkAsRead={(iid, type) => setClients(prev => prev.map(c => {
+          if (c.id === portalClient.id) {
+            if (type === 'content') {
+              const items = (c.contentApprovalItems || []).map(x => x.id === iid ? { ...x, hasUnreadClient: false } : x);
+              return { ...c, contentApprovalItems: items };
+            } else {
+              const reports = (c.reports || []).map(x => x.id === iid ? { ...x, hasUnreadClient: false } : x);
+              return { ...c, reports };
+            }
+          }
+          return c;
+        }))}
+        onAcceptTerms={() => setClients(prev => prev.map(c => c.id === portalClient.id ? { ...c, termsAccepted: true, termsAcceptedAt: new Date().toISOString() } : c))}
+      />
+    );
+    }
+    // Link de portal informado, mas o cliente não existe nestes dados.
+    return (
+      <div className="min-h-screen bg-[#FDFCFD] flex flex-col items-center justify-center gap-4 p-6 text-center">
+        <div className="w-16 h-16 rounded-3xl bg-rose-50 text-rose-600 flex items-center justify-center">
+          <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+        </div>
+        <h1 className="text-2xl font-black text-slate-800 tracking-tight">Portal não encontrado</h1>
+        <p className="text-sm font-medium text-slate-500 max-w-sm">Confira o link recebido. Se precisar, fale com a Agência Impulsiona.</p>
+      </div>
+    );
+  }
+
+  // 2) Público (deslogado): site institucional na raiz, login em /login.
+  if (!isLoggedIn) {
+    if (path === '/login') {
+      return <Login onLogin={handleLogin} onBackToSite={() => navigate('/')} />;
+    }
+    return <LandingPage onEnter={() => navigate('/login')} />;
+  }
+
+  // 3) App logado — aguarda a hidratação dos dados antes de renderizar.
+  if (!hydrated) return splash;
 
   const renderView = () => {
     switch (currentView) {
@@ -163,7 +279,7 @@ const App: React.FC = () => {
         return <ClientForm initialData={selectedClient || undefined} onSave={handleSaveClient} onCancel={() => setCurrentView('client-list')} />;
       case 'client-management':
         return (
-          <ClientManagement 
+          <ClientManagement
             client={selectedClient || null}
             onBack={() => setCurrentView('client-list')}
             onEdit={(id) => setCurrentView('client-form')}
@@ -209,8 +325,8 @@ const App: React.FC = () => {
         );
       case 'client-portal':
         return selectedClient ? (
-          <ClientPortal 
-            client={selectedClient} 
+          <ClientPortal
+            client={selectedClient}
             onUpdateBriefing={() => {}}
             onUpdateContentStatus={(iid, s) => handleUpdateContentStatus(selectedClient.id, iid, s)}
             onUpdateReportStatus={(rid, s) => handleUpdateReportStatus(selectedClient.id, rid, s)}
