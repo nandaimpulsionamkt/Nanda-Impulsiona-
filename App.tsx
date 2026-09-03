@@ -13,9 +13,9 @@ import { Login } from './components/Login';
 import { LandingPage } from './components/LandingPage';
 import { ViewType, Client, FinancialData, ApprovalStatus, ChatMessage } from './types';
 import { UserProfile, signOutUser } from './services/auth';
+import { loadClients, saveClients } from './services/storage';
 import { Layout } from './components/Layout';
 
-const CLIENTS_STORAGE_KEY = 'impulsiona.clients';
 const SESSION_STORAGE_KEY = 'impulsiona.session';
 
 // Leitura defensiva do localStorage (modo privado / storage bloqueado).
@@ -52,17 +52,27 @@ const App: React.FC = () => {
   const [userProfile, setUserProfile] = useState<UserProfile>(initialSession?.profile || { name: '', isFemale: false });
 
   const [currentView, setCurrentView] = useState<ViewType>('dashboard');
-  const [clients, setClients] = useState<Client[]>(() => readStorage<Client[]>(CLIENTS_STORAGE_KEY, []));
+  const [clients, setClients] = useState<Client[]>([]);
+  const [hydrated, setHydrated] = useState(false);
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
 
-  // Persistência local dos clientes.
+  // Carrega os clientes do IndexedDB (migra dados antigos do localStorage).
   useEffect(() => {
-    try {
-      localStorage.setItem(CLIENTS_STORAGE_KEY, JSON.stringify(clients));
-    } catch {
-      /* storage cheio ou indisponível — segue em memória */
-    }
-  }, [clients]);
+    let active = true;
+    loadClients().then(cs => {
+      if (active) {
+        setClients(cs);
+        setHydrated(true);
+      }
+    });
+    return () => { active = false; };
+  }, []);
+
+  // Persiste os clientes (após a hidratação, para não sobrescrever com vazio).
+  useEffect(() => {
+    if (!hydrated) return;
+    saveClients(clients);
+  }, [clients, hydrated]);
 
   // Persistência da sessão.
   useEffect(() => {
@@ -199,8 +209,20 @@ const App: React.FC = () => {
 
   const selectedClient = clients.find(c => c.id === selectedClientId);
 
+  // Splash enquanto os dados carregam do IndexedDB (assíncrono).
+  const splash = (
+    <div className="min-h-screen bg-[#FDFCFD] flex flex-col items-center justify-center gap-4">
+      <div className="w-12 h-12 rounded-2xl bg-rose-600 flex items-center justify-center shadow-lg shadow-rose-200 animate-pulse">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
+      </div>
+      <p className="text-[10px] font-black text-slate-400 uppercase tracking-[0.3em]">Carregando…</p>
+    </div>
+  );
+
   // 1) Link direto do portal do cliente — não exige login.
-  if (portalClient) {
+  if (portalSlug) {
+    if (!hydrated) return splash;
+    if (portalClient) {
     return (
       <ClientPortal
         client={portalClient}
@@ -223,6 +245,17 @@ const App: React.FC = () => {
         onAcceptTerms={() => setClients(prev => prev.map(c => c.id === portalClient.id ? { ...c, termsAccepted: true, termsAcceptedAt: new Date().toISOString() } : c))}
       />
     );
+    }
+    // Link de portal informado, mas o cliente não existe nestes dados.
+    return (
+      <div className="min-h-screen bg-[#FDFCFD] flex flex-col items-center justify-center gap-4 p-6 text-center">
+        <div className="w-16 h-16 rounded-3xl bg-rose-50 text-rose-600 flex items-center justify-center">
+          <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+        </div>
+        <h1 className="text-2xl font-black text-slate-800 tracking-tight">Portal não encontrado</h1>
+        <p className="text-sm font-medium text-slate-500 max-w-sm">Confira o link recebido. Se precisar, fale com a Agência Impulsiona.</p>
+      </div>
+    );
   }
 
   // 2) Público (deslogado): site institucional na raiz, login em /login.
@@ -232,6 +265,9 @@ const App: React.FC = () => {
     }
     return <LandingPage onEnter={() => navigate('/login')} />;
   }
+
+  // 3) App logado — aguarda a hidratação dos dados antes de renderizar.
+  if (!hydrated) return splash;
 
   const renderView = () => {
     switch (currentView) {

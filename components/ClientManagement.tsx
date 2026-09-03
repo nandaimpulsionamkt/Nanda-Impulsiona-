@@ -24,6 +24,35 @@ type TabType = 'personal' | 'calendar' | 'approval' | 'reports' | 'finance';
 type SubViewType = 'list' | 'form';
 type EditorTab = 'tema' | 'midia' | 'legenda';
 
+// Redimensiona/compacta imagens no upload para caber no armazenamento
+// (base64 gigante era a causa das imagens não persistirem/aparecerem).
+const MAX_IMAGE_DIM = 1280;
+const compressImage = (dataUrl: string): Promise<string> =>
+  new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => {
+      let { width, height } = img;
+      if (width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM) {
+        const scale = MAX_IMAGE_DIM / Math.max(width, height);
+        width = Math.round(width * scale);
+        height = Math.round(height * scale);
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return resolve(dataUrl);
+      ctx.drawImage(img, 0, 0, width, height);
+      try {
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+
 export const ClientManagement: React.FC<ClientManagementProps> = ({ 
   client, onBack, onEdit, onUpdateEvents, onUpdateFinancial, onDeleteFinancial, 
   onUpdateContentItem, onDeleteContentItem, onUpdateReport, onDeleteReport,
@@ -37,6 +66,7 @@ export const ClientManagement: React.FC<ClientManagementProps> = ({
   const [agencyChatMessage, setAgencyChatMessage] = useState('');
   const [previewItem, setPreviewItem] = useState<ContentItem | null>(null);
   const [contentView, setContentView] = useState<'board' | 'scheduled'>('board');
+  const [boardMonth, setBoardMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const chatEndRef = useRef<HTMLDivElement>(null);
   
   const [financeForm, setFinanceForm] = useState<FinancialData>({
@@ -169,13 +199,16 @@ export const ClientManagement: React.FC<ClientManagementProps> = ({
     if (files) {
       (Array.from(files) as File[]).forEach(file => {
         const reader = new FileReader();
-        reader.onloadend = () => {
+        reader.onloadend = async () => {
           if (type === 'media') {
+            const raw = reader.result as string;
+            const isImage = file.type.startsWith('image');
+            const data = isImage ? await compressImage(raw) : raw;
             const newMedia: MediaFile = {
               id: Math.random().toString(36).substr(2, 9),
-              data: reader.result as string,
+              data,
               name: file.name,
-              type: file.type
+              type: isImage ? 'image/jpeg' : file.type
             };
             setContentForm(prev => ({
               ...prev,
@@ -224,6 +257,13 @@ export const ClientManagement: React.FC<ClientManagementProps> = ({
   const monthLabel = (key: string) => {
     const [y, m] = key.split('-');
     return `${MONTH_NAMES[parseInt(m, 10) - 1]} ${y}`;
+  };
+
+  // Avança/retrocede uma chave YYYY-MM em N meses.
+  const shiftMonth = (key: string, delta: number) => {
+    const [y, m] = key.split('-').map(Number);
+    const d = new Date(y, m - 1 + delta, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   };
 
   const formatShortDate = (iso?: string) => {
@@ -289,6 +329,12 @@ export const ClientManagement: React.FC<ClientManagementProps> = ({
     return acc;
   }, {} as Record<string, ContentItem[]>);
   const scheduledMonths = Object.keys(scheduledByMonth).sort();
+
+  // Quadro isolado por mês: só posts do mês selecionado (posts sem data,
+  // como rascunhos em criação, aparecem sempre).
+  const boardItems = (client.contentApprovalItems || []).filter(
+    i => !i.postingDate || i.postingDate.slice(0, 7) === boardMonth
+  );
 
   return (
     <div className="max-w-full mx-auto space-y-6 animate-in fade-in">
@@ -531,10 +577,20 @@ export const ClientManagement: React.FC<ClientManagementProps> = ({
                </div>
 
                {contentView === 'board' ? (
-                 <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                    {(client.contentApprovalItems || []).length === 0 ? (
-                       <div className="col-span-full py-20 text-center bg-white border-4 border-dashed border-slate-50 rounded-[48px] text-slate-300 font-black uppercase tracking-widest text-[10px]">Nenhum conteúdo criado ainda</div>
-                    ) : (client.contentApprovalItems || []).map(item => {
+                 <div className="space-y-5">
+                    <div className="flex items-center justify-center gap-3">
+                       <button onClick={() => setBoardMonth(m => shiftMonth(m, -1))} className="p-2.5 bg-white text-slate-400 hover:text-rose-600 rounded-xl border border-slate-100 shadow-sm transition-colors">
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="M15 19l-7-7 7-7"/></svg>
+                       </button>
+                       <span className="min-w-[160px] text-center text-sm font-black text-slate-700 uppercase tracking-widest">{monthLabel(boardMonth)}</span>
+                       <button onClick={() => setBoardMonth(m => shiftMonth(m, 1))} className="p-2.5 bg-white text-slate-400 hover:text-rose-600 rounded-xl border border-slate-100 shadow-sm transition-colors">
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="M9 5l7 7-7 7"/></svg>
+                       </button>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                    {boardItems.length === 0 ? (
+                       <div className="col-span-full py-20 text-center bg-white border-4 border-dashed border-slate-50 rounded-[48px] text-slate-300 font-black uppercase tracking-widest text-[10px]">Nenhum conteúdo em {monthLabel(boardMonth)}</div>
+                    ) : boardItems.map(item => {
                        const thumb = (item.media.files || []).find(f => !f.type.includes('video'));
                        return (
                          <div key={item.id} onClick={() => { setPreviewItem(item); if (item.hasUnreadAgency) onMarkAsRead(item.id, 'content'); }} className="bg-white p-6 rounded-[32px] border border-slate-100 shadow-sm hover:shadow-xl transition-all cursor-pointer relative group text-left">
@@ -557,6 +613,7 @@ export const ClientManagement: React.FC<ClientManagementProps> = ({
                          </div>
                        );
                     })}
+                    </div>
                  </div>
                ) : (
                  <div className="space-y-8">
